@@ -1,0 +1,14 @@
+.env
+*.session
+*.session-journal
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+.DS_Store
+*.db
+sessions/
+.claude/settings.local.json

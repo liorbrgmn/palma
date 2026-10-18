@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>כניסת אורח – פלמחים</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header>
+    <h1>כניסת אורח</h1>
+    <div class="today-badge">
+      היום: <span id="today-count">0</span>
+    </div>
+  </header>
+
+  <main>
+    <!-- Quick Run -->
+    <section class="card" id="quick-run">
+      <h2>שליחה מהירה</h2>
+      <div class="input-row">
+        <input
+          id="quick-number"
+          type="tel"
+          inputmode="numeric"
+          pattern="[0-9]*"
+          placeholder="מספר רכב (6-8 ספרות)"
+          maxlength="8"
+          autocomplete="off"
+        />
+        <button id="quick-btn" onclick="quickRun()">שלח</button>
+      </div>
+      <div id="quick-response" class="response-box hidden"></div>
+    </section>
+
+    <!-- Saved Numbers -->
+    <section class="card" id="saved-section">
+      <h2>מספרים שמורים</h2>
+      <ul id="saved-list"></ul>
+
+      <div class="add-form">
+        <input id="add-name" type="text" placeholder="שם" />
+        <input
+          id="add-number"
+          type="tel"
+          inputmode="numeric"
+          pattern="[0-9]*"
+          placeholder="מספר רכב"
+          maxlength="8"
+        />
+        <button onclick="addNumber()">הוסף</button>
+      </div>
+    </section>
+  </main>
+
+  <div id="overlay" class="overlay hidden">
+    <div class="spinner"></div>
+    <p>שולח לבוט...</p>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
