@@ -104,7 +104,8 @@ def _fmt_days(allowed_days: str | None) -> str:
 
 def _fmt_schedule_entry(e: dict) -> str:
     dt = _to_il_local(datetime.fromisoformat(e["scheduled_at"]))
-    return f"🚗 {e['car_number']} — {dt.strftime('%d/%m %H:%M')}"
+    car = f"{e['name']} ({e['car_number']})" if e.get("name") else e["car_number"]
+    return f"🚗 {car} — {dt.strftime('%d/%m %H:%M')}"
 
 
 def _parse_schedule_time(text: str) -> datetime | None:
@@ -135,21 +136,46 @@ def _parse_schedule_time(text: str) -> datetime | None:
 # ── keyboards ──────────────────────────────────────────────────
 def _main_kb(is_king: bool = False) -> InlineKeyboardMarkup:
     rows = [
-        [InlineKeyboardButton("🚗  הכנס מספר רכב", callback_data="car_entry")],
-        [InlineKeyboardButton("📋  אנשי קשר שמורים", callback_data="contacts")],
+        [InlineKeyboardButton("🚗  הכנס רכב", callback_data="enter_menu")],
         [InlineKeyboardButton("➕  הוסף איש קשר", callback_data="add_contact")],
         [InlineKeyboardButton("📜  היסטוריית כניסות", callback_data="history")],
     ]
     if is_king:
-        rows.append([
-            InlineKeyboardButton("🕒  תזמון הכנסת רכב", callback_data="schedule_entry"),
-            InlineKeyboardButton("📅  תזמונים", callback_data="schedule_list"),
-        ])
+        rows.append([InlineKeyboardButton("📅  תזמונים", callback_data="schedule_list")])
         rows.append([
             InlineKeyboardButton("👥  ניהול משתמשים", callback_data="users_mgmt"),
             InlineKeyboardButton("📊  סטטיסטיקות", callback_data="stats"),
         ])
     return InlineKeyboardMarkup(rows)
+
+
+def _enter_kb(is_king: bool = False) -> InlineKeyboardMarkup:
+    rows = [
+        [InlineKeyboardButton("📋  רכב שמור", callback_data="contacts")],
+        [InlineKeyboardButton("🔢  הכנס מספר רכב", callback_data="car_entry")],
+    ]
+    if is_king:
+        rows.append([InlineKeyboardButton("🕒  תזמון הכנסת רכב", callback_data="schedule_entry")])
+    rows.append([InlineKeyboardButton("⬅️  תפריט ראשי", callback_data="menu")])
+    return InlineKeyboardMarkup(rows)
+
+
+def _schedule_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("📋  רכב שמור", callback_data="sched_contacts")],
+        [InlineKeyboardButton("🔢  הכנס מספר רכב", callback_data="sched_manual")],
+        [InlineKeyboardButton("⬅️  חזרה", callback_data="enter_menu")],
+    ])
+
+
+async def _sched_contacts_kb() -> tuple[InlineKeyboardMarkup, list]:
+    contacts = await get_saved_numbers()
+    rows = [
+        [InlineKeyboardButton(f"🚗  {c['name']}  ({c['car_number']})", callback_data=f"schedc_{c['id']}")]
+        for c in contacts
+    ]
+    rows.append([InlineKeyboardButton("⬅️  חזרה", callback_data="schedule_entry")])
+    return InlineKeyboardMarkup(rows), contacts
 
 
 def _back_kb() -> InlineKeyboardMarkup:
@@ -497,6 +523,14 @@ async def cb_menu(client: Client, cb: CallbackQuery):
     )
 
 
+# ── callback: תפריט הכנסת רכב ─────────────────────────────────
+@Client.on_callback_query(_authorized & filters.regex(r"^enter_menu$"))
+async def cb_enter_menu(client: Client, cb: CallbackQuery):
+    _clr(cb.from_user.id)
+    await cb.answer()
+    await cb.message.edit_text("🚗 **הכנסת רכב**\n\nבחר אפשרות:", reply_markup=_enter_kb(_is_king(cb.from_user.id)))
+
+
 # ── callback: הכנסת מספר רכב ──────────────────────────────────
 @Client.on_callback_query(_authorized & filters.regex(r"^car_entry$"))
 async def cb_car_entry(client: Client, cb: CallbackQuery):
@@ -614,11 +648,43 @@ async def cb_add_contact(client: Client, cb: CallbackQuery):
 # ── callback: תזמון הכנסת רכב (מלך בלבד) ──────────────────
 @Client.on_callback_query(_king_only_cb & filters.regex(r"^schedule_entry$"))
 async def cb_schedule_entry(client: Client, cb: CallbackQuery):
+    _clr(cb.from_user.id)
+    await cb.answer()
+    await cb.message.edit_text("🕒 **תזמון הכנסת רכב**\n\nבחר אפשרות:", reply_markup=_schedule_kb())
+
+
+@Client.on_callback_query(_king_only_cb & filters.regex(r"^sched_manual$"))
+async def cb_schedule_manual(client: Client, cb: CallbackQuery):
     _set(cb.from_user.id, WAITING_SCHEDULE_CAR)
     await cb.answer()
     await cb.message.edit_text(
         "🕒 **תזמון הכנסת רכב**\n\nהקלד את מספר הרכב:",
         reply_markup=_cancel_kb(),
+    )
+
+
+@Client.on_callback_query(_king_only_cb & filters.regex(r"^sched_contacts$"))
+async def cb_schedule_contacts(client: Client, cb: CallbackQuery):
+    _clr(cb.from_user.id)
+    await cb.answer()
+    kb, contacts = await _sched_contacts_kb()
+    text = "🕒 **תזמון – רכב שמור:**\nבחר רכב לתזמון" if contacts else "📋 אין רכבים שמורים עדיין."
+    await cb.message.edit_text(text, reply_markup=kb)
+
+
+@Client.on_callback_query(_king_only_cb & filters.regex(r"^schedc_(\d+)$"))
+async def cb_schedule_contact_pick(client: Client, cb: CallbackQuery):
+    c = await get_saved_number(int(cb.matches[0].group(1)))
+    if not c:
+        await cb.answer("איש הקשר לא נמצא", show_alert=True)
+        return
+    _set(cb.from_user.id, WAITING_SCHEDULE_TIME, car_number=c["car_number"], name=c["name"])
+    await cb.answer()
+    await cb.message.edit_text(
+        f"🕒 מתי להכניס את **{c['name']}** (רכב {c['car_number']})?\n\n"
+        f"בחר אפשרות מהירה, או הקלד שעה (לפי שעון ישראל) בפורמט `HH:MM` "
+        f"(להיום/מחר) או `DD/MM HH:MM`:",
+        reply_markup=_schedule_time_kb(),
     )
 
 
@@ -633,7 +699,7 @@ async def cb_schedule_quick_time(client: Client, cb: CallbackQuery):
     minutes = int(cb.matches[0].group(1))
     scheduled_local = _now_il() + timedelta(minutes=minutes)
     _clr(uid)
-    await add_scheduled_entry(car_number, _to_utc_naive(scheduled_local), uid)
+    await add_scheduled_entry(car_number, _to_utc_naive(scheduled_local), uid, name=data.get("name"))
     await cb.answer("✅ תוזמן")
     await cb.message.edit_text(
         f"✅ רכב **{car_number}** תוזמן להכנסה ב-{scheduled_local.strftime('%d/%m %H:%M')}.",
@@ -718,6 +784,7 @@ async def on_text(client: Client, message: Message):
 
     elif state == WAITING_SCHEDULE_TIME:
         car_number = _dat(uid).get("car_number")
+        name = _dat(uid).get("name")
         if not car_number:
             _clr(uid)
             await message.reply("שגיאה – התחל מחדש")
@@ -736,7 +803,7 @@ async def on_text(client: Client, message: Message):
             )
             return
         _clr(uid)
-        await add_scheduled_entry(car_number, scheduled_at, uid)
+        await add_scheduled_entry(car_number, scheduled_at, uid, name=name)
         await message.reply(
             f"✅ רכב **{car_number}** תוזמן להכנסה ב-{_to_il_local(scheduled_at).strftime('%d/%m %H:%M')}.",
             reply_markup=_back_kb(),
