@@ -38,13 +38,6 @@ async def init_db() -> None:
             )
         """)
         await db.execute("""
-            CREATE TABLE IF NOT EXISTS admins (
-                user_id INTEGER PRIMARY KEY,
-                note TEXT DEFAULT '',
-                added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        """)
-        await db.execute("""
             CREATE TABLE IF NOT EXISTS scheduled_entries (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 car_number TEXT NOT NULL,
@@ -76,6 +69,16 @@ async def init_db() -> None:
                 await db.execute(f"ALTER TABLE allowed_users ADD COLUMN {col} {definition}")
             except Exception:
                 pass
+        # Admin role was removed — former admins become unrestricted users.
+        async with db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'admins'"
+        ) as cursor:
+            has_admins = await cursor.fetchone() is not None
+        if has_admins:
+            await db.execute(
+                "INSERT OR IGNORE INTO allowed_users (user_id, note) SELECT user_id, note FROM admins"
+            )
+            await db.execute("DROP TABLE admins")
         await db.commit()
 
 
@@ -263,52 +266,6 @@ async def update_user_note(user_id: int, note: str) -> bool:
         )
         await db.commit()
         return cursor.rowcount > 0
-
-
-async def get_admin(user_id: int) -> Optional[dict]:
-    async with aiosqlite.connect(DB_PATH) as db:
-        db.row_factory = aiosqlite.Row
-        async with db.execute(
-            "SELECT * FROM admins WHERE user_id = ?", (user_id,)
-        ) as cursor:
-            row = await cursor.fetchone()
-            return dict(row) if row else None
-
-
-async def add_admin(user_id: int, note: str = "") -> None:
-    async with aiosqlite.connect(DB_PATH) as db:
-        await db.execute(
-            "INSERT OR REPLACE INTO admins (user_id, note) VALUES (?, ?)",
-            (user_id, note),
-        )
-        await db.commit()
-
-
-async def remove_admin(user_id: int) -> bool:
-    async with aiosqlite.connect(DB_PATH) as db:
-        cursor = await db.execute(
-            "DELETE FROM admins WHERE user_id = ?", (user_id,)
-        )
-        await db.commit()
-        return cursor.rowcount > 0
-
-
-async def is_admin(user_id: int) -> bool:
-    async with aiosqlite.connect(DB_PATH) as db:
-        async with db.execute(
-            "SELECT 1 FROM admins WHERE user_id = ?", (user_id,)
-        ) as cursor:
-            return (await cursor.fetchone()) is not None
-
-
-async def list_admins() -> list[dict]:
-    async with aiosqlite.connect(DB_PATH) as db:
-        db.row_factory = aiosqlite.Row
-        async with db.execute(
-            "SELECT * FROM admins ORDER BY added_at"
-        ) as cursor:
-            rows = await cursor.fetchall()
-            return [dict(r) for r in rows]
 
 
 async def add_scheduled_entry(

@@ -9,7 +9,7 @@ from web.database import (
     get_due_scheduled_entries, claim_scheduled_entry, finish_scheduled_entry, log_run,
 )
 from web.bot_runner import run_bot_for
-from bot.plugins.handlers import _notify_owner, _session_path_for
+from bot.plugins.handlers import _notify_owner
 
 log = logging.getLogger(__name__)
 
@@ -23,7 +23,7 @@ async def _run_due_entry(client: Client, entry: dict) -> None:
     if not await claim_scheduled_entry(entry_id):
         return  # already claimed by a previous poll iteration
     try:
-        response = await run_bot_for(car_number, await _session_path_for(created_by))
+        response = await run_bot_for(car_number, None)
         success = "הזמנתך נקלטה" in response
         await finish_scheduled_entry(entry_id, "done" if success else "failed", response)
         await log_run(car_number, entry.get("name"), response, triggered_by=created_by if success else None)

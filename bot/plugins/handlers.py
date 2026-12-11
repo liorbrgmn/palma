@@ -13,11 +13,10 @@ from web.database import (
     add_allowed_user, remove_allowed_user, is_allowed_user, list_allowed_users,
     get_user, count_user_today, reset_user_daily_count,
     get_run_log, update_saved_number, get_saved_number, update_user_note, get_stats,
-    get_admin, add_admin, remove_admin, is_admin, list_admins,
     add_scheduled_entry, list_scheduled_entries, cancel_scheduled_entry,
     DAYS_SUN_THU,
 )
-from web.bot_runner import run_bot_for, SESSIONS_DIR
+from web.bot_runner import run_bot_for
 
 # Server clock runs in UTC (naive datetime.now() == naive UTC there), but users
 # schedule things in Israel wall-clock time — convert at the input/display boundary
@@ -49,8 +48,6 @@ WAITING_ADDUSER_EXP        = "waiting_adduser_exp"
 WAITING_ADDUSER_DAYS       = "waiting_adduser_days"
 WAITING_ADDUSER_CAR_NUMBER  = "waiting_adduser_car_number"
 WAITING_ADDUSER_DAILY_LIMIT = "waiting_adduser_daily_limit"
-WAITING_ADDADMIN_ID         = "waiting_addadmin_id"
-WAITING_ADDADMIN_NOTE       = "waiting_addadmin_note"
 EDITING_CAR_NUMBER          = "editing_car_number"
 EDITING_USER_NOTE           = "editing_user_note"
 EDITING_CONTACT_NAME        = "editing_contact_name"
@@ -136,14 +133,14 @@ def _parse_schedule_time(text: str) -> datetime | None:
 
 
 # ── keyboards ──────────────────────────────────────────────────
-def _main_kb(show_mgmt: bool = False, is_king: bool = False) -> InlineKeyboardMarkup:
+def _main_kb(is_king: bool = False) -> InlineKeyboardMarkup:
     rows = [
         [InlineKeyboardButton("🚗  הכנס מספר רכב", callback_data="car_entry")],
         [InlineKeyboardButton("📋  אנשי קשר שמורים", callback_data="contacts")],
         [InlineKeyboardButton("➕  הוסף איש קשר", callback_data="add_contact")],
         [InlineKeyboardButton("📜  היסטוריית כניסות", callback_data="history")],
     ]
-    if show_mgmt:
+    if is_king:
         rows.append([
             InlineKeyboardButton("🕒  תזמון הכנסת רכב", callback_data="schedule_entry"),
             InlineKeyboardButton("📅  תזמונים", callback_data="schedule_list"),
@@ -152,8 +149,6 @@ def _main_kb(show_mgmt: bool = False, is_king: bool = False) -> InlineKeyboardMa
             InlineKeyboardButton("👥  ניהול משתמשים", callback_data="users_mgmt"),
             InlineKeyboardButton("📊  סטטיסטיקות", callback_data="stats"),
         ])
-    if is_king:
-        rows.append([InlineKeyboardButton("👑  ניהול מנהלים", callback_data="admins_mgmt")])
     return InlineKeyboardMarkup(rows)
 
 
@@ -178,6 +173,7 @@ def _skip_note_kb() -> InlineKeyboardMarkup:
 
 def _expiry_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
+        [InlineKeyboardButton("♾️  ללא הגבלות בכלל (שמור עכשיו)", callback_data="adduser_unlimited")],
         [
             InlineKeyboardButton("ללא הגבלה", callback_data="adduser_exp_none"),
             InlineKeyboardButton("יום", callback_data="adduser_exp_day"),
@@ -308,31 +304,6 @@ async def _users_mgmt_kb() -> tuple[InlineKeyboardMarkup, list]:
     return InlineKeyboardMarkup(rows), users
 
 
-async def _admins_mgmt_kb() -> tuple[InlineKeyboardMarkup, list]:
-    admins = await list_admins()
-    rows = []
-    for a in admins:
-        label = a["note"] if a.get("note") else f"ID {a['user_id']}"
-        rows.append([
-            InlineKeyboardButton(f"👑 {label}", callback_data=f"admininfo_{a['user_id']}"),
-            InlineKeyboardButton("🗑", callback_data=f"deladmin_{a['user_id']}"),
-        ])
-    rows.append([InlineKeyboardButton("➕  הוסף מנהל", callback_data="admins_add")])
-    rows.append([InlineKeyboardButton("⬅️  תפריט ראשי", callback_data="menu")])
-    return InlineKeyboardMarkup(rows), admins
-
-
-def _admin_skip_note_kb() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([
-        [InlineKeyboardButton("דלג על שם", callback_data="admins_add_skip")],
-        [InlineKeyboardButton("❌  ביטול", callback_data="admins_mgmt")],
-    ])
-
-
-def _cancel_admins_kb() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([[InlineKeyboardButton("❌  ביטול", callback_data="admins_mgmt")]])
-
-
 # ── edit-user helpers ──────────────────────────────────────────
 def _user_info_text(u: dict) -> str:
     note   = u.get("note") or "—"
@@ -366,6 +337,7 @@ def _user_edit_kb(uid: int) -> InlineKeyboardMarkup:
             InlineKeyboardButton("✏️ קשרים",   callback_data=f"edit_contacts_{uid}"),
             InlineKeyboardButton("✏️ מגבלה יומית", callback_data=f"edit_limit_{uid}"),
         ],
+        [InlineKeyboardButton("♾️ הסר את כל ההגבלות", callback_data=f"do_edit_unlimited_{uid}")],
         [InlineKeyboardButton("⬅️ חזרה לרשימה", callback_data="users_mgmt")],
     ])
 
@@ -434,23 +406,16 @@ async def _refresh_userinfo(cb: CallbackQuery, edit_uid: int) -> None:
         await cb.message.edit_text(_user_info_text(u), reply_markup=_user_edit_kb(edit_uid))
 
 
-# ── king / admin helper ─────────────────────────────────────────
-async def _is_king_or_admin(uid: int) -> bool:
-    return uid == config.OWNER_ID or await is_admin(uid)
-
-
-async def _session_path_for(uid: int) -> str | None:
-    if uid == config.OWNER_ID or not await is_admin(uid):
-        return None  # ברירת המחדל
-    path = SESSIONS_DIR / f"{uid}.session"
-    return str(SESSIONS_DIR / str(uid)) if path.exists() else None
+# ── king helper ────────────────────────────────────────────────
+def _is_king(uid: int) -> bool:
+    return uid == config.OWNER_ID
 
 
 # ── owner (king) notification ───────────────────────────────────
 async def _notify_owner(client: Client, uid: int, car_number: str, name: str | None) -> None:
     if uid == config.OWNER_ID:
         return
-    user = await get_user(uid) or await get_admin(uid)
+    user = await get_user(uid)
     label = user.get("note") if user and user.get("note") else f"ID {uid}"
     car_label = f"{name} ({car_number})" if name else car_number
     try:
@@ -465,7 +430,7 @@ async def _notify_owner(client: Client, uid: int, car_number: str, name: str | N
 # ── daily limit helper ────────────────────────────────────────
 async def _check_limit(uid: int) -> tuple[bool, int, int]:
     """Returns (allowed, used_today, limit). allowed=True if OK to run."""
-    if await _is_king_or_admin(uid):
+    if _is_king(uid):
         return True, 0, 0
     user = await get_user(uid)
     if not user:
@@ -478,16 +443,6 @@ async def _check_limit(uid: int) -> tuple[bool, int, int]:
 
 
 # ── authorization filters ──────────────────────────────────────
-async def _king_or_admin_filter(_, __, update) -> bool:
-    from_user = getattr(update, "from_user", None)
-    if from_user is None:
-        return False
-    return await _is_king_or_admin(from_user.id)
-
-
-_king_or_admin_cb  = filters.create(_king_or_admin_filter)
-_king_or_admin_msg = _king_or_admin_cb & filters.private
-
 _king_only_msg = filters.user(config.OWNER_ID) & filters.private
 _king_only_cb  = filters.user(config.OWNER_ID)
 
@@ -496,7 +451,7 @@ async def _is_authorized(_, __, update) -> bool:
     from_user = getattr(update, "from_user", None)
     if from_user is None:
         return False
-    if await _is_king_or_admin(from_user.id):
+    if _is_king(from_user.id):
         return True
     return await is_allowed_user(from_user.id)
 
@@ -526,10 +481,8 @@ _PERSISTENT_KB = ReplyKeyboardMarkup(
 async def cmd_start(client: Client, message: Message):
     _clr(message.from_user.id)
     uid = message.from_user.id
-    show_mgmt = await _is_king_or_admin(uid)
-    is_king = uid == config.OWNER_ID
     await message.reply("🏠 פלמה – ניהול אורחים בשער", reply_markup=_PERSISTENT_KB)
-    await message.reply("בחר פעולה:", reply_markup=_main_kb(show_mgmt, is_king))
+    await message.reply("בחר פעולה:", reply_markup=_main_kb(_is_king(uid)))
 
 
 # ── callback: תפריט ראשי ──────────────────────────────────────
@@ -538,11 +491,9 @@ async def cb_menu(client: Client, cb: CallbackQuery):
     _clr(cb.from_user.id)
     await cb.answer()
     uid = cb.from_user.id
-    show_mgmt = await _is_king_or_admin(uid)
-    is_king = uid == config.OWNER_ID
     await cb.message.edit_text(
         "🏠 **פלמה – ניהול אורחים בשער**\n\nבחר פעולה:",
-        reply_markup=_main_kb(show_mgmt, is_king),
+        reply_markup=_main_kb(_is_king(uid)),
     )
 
 
@@ -551,7 +502,7 @@ async def cb_menu(client: Client, cb: CallbackQuery):
 async def cb_car_entry(client: Client, cb: CallbackQuery):
     uid = cb.from_user.id
     await cb.answer()
-    if not await _is_king_or_admin(uid):
+    if not _is_king(uid):
         user = await get_user(uid)
         if user and user.get("fixed_car_number"):
             fixed_car = user["fixed_car_number"]
@@ -564,7 +515,7 @@ async def cb_car_entry(client: Client, cb: CallbackQuery):
                 return
             await cb.message.edit_text(f"⏳ מאמת כניסה עבור רכב {fixed_car}...")
             try:
-                response = await run_bot_for(fixed_car, await _session_path_for(uid))
+                response = await run_bot_for(fixed_car, None)
                 success = "הזמנתך נקלטה" in response
                 await log_run(fixed_car, user.get("note") or None, response, triggered_by=uid if success else None)
                 if success:
@@ -587,7 +538,7 @@ async def cb_car_entry(client: Client, cb: CallbackQuery):
 @Client.on_callback_query(_authorized & filters.regex(r"^contacts$"))
 async def cb_contacts(client: Client, cb: CallbackQuery):
     uid = cb.from_user.id
-    if not await _is_king_or_admin(uid):
+    if not _is_king(uid):
         user = await get_user(uid)
         if user and not user.get("can_view_contacts", 1):
             await cb.answer("🚫 אין לך הרשאה לצפות באנשי קשר", show_alert=True)
@@ -619,7 +570,7 @@ async def cb_run(client: Client, cb: CallbackQuery):
         f"⏳ מאמת כניסה עבור **{contact['name']}** (רכב {contact['car_number']})..."
     )
     try:
-        response = await run_bot_for(contact["car_number"], await _session_path_for(cb.from_user.id))
+        response = await run_bot_for(contact["car_number"], None)
         success = "הזמנתך נקלטה" in response
         await log_run(contact["car_number"], contact["name"], response, triggered_by=cb.from_user.id if success else None)
         if success:
@@ -647,7 +598,7 @@ async def cb_delete(client: Client, cb: CallbackQuery):
 @Client.on_callback_query(_authorized & filters.regex(r"^add_contact$"))
 async def cb_add_contact(client: Client, cb: CallbackQuery):
     uid = cb.from_user.id
-    if not await _is_king_or_admin(uid):
+    if not _is_king(uid):
         user = await get_user(uid)
         if user and not user.get("can_add_contact", 1):
             await cb.answer("🚫 אין לך הרשאה להוסיף אנשי קשר", show_alert=True)
@@ -660,8 +611,8 @@ async def cb_add_contact(client: Client, cb: CallbackQuery):
     )
 
 
-# ── callback: תזמון הכנסת רכב (מנהלים בלבד) ──────────────────
-@Client.on_callback_query(_king_or_admin_cb & filters.regex(r"^schedule_entry$"))
+# ── callback: תזמון הכנסת רכב (מלך בלבד) ──────────────────
+@Client.on_callback_query(_king_only_cb & filters.regex(r"^schedule_entry$"))
 async def cb_schedule_entry(client: Client, cb: CallbackQuery):
     _set(cb.from_user.id, WAITING_SCHEDULE_CAR)
     await cb.answer()
@@ -671,7 +622,7 @@ async def cb_schedule_entry(client: Client, cb: CallbackQuery):
     )
 
 
-@Client.on_callback_query(_king_or_admin_cb & filters.regex(r"^schedin_(30|60|120|180)$"))
+@Client.on_callback_query(_king_only_cb & filters.regex(r"^schedin_(30|60|120|180)$"))
 async def cb_schedule_quick_time(client: Client, cb: CallbackQuery):
     uid = cb.from_user.id
     data = _dat(uid)
@@ -690,7 +641,7 @@ async def cb_schedule_quick_time(client: Client, cb: CallbackQuery):
     )
 
 
-@Client.on_callback_query(_king_or_admin_cb & filters.regex(r"^schedule_list$"))
+@Client.on_callback_query(_king_only_cb & filters.regex(r"^schedule_list$"))
 async def cb_schedule_list(client: Client, cb: CallbackQuery):
     _clr(cb.from_user.id)
     await cb.answer()
@@ -699,7 +650,7 @@ async def cb_schedule_list(client: Client, cb: CallbackQuery):
     await cb.message.edit_text(text, reply_markup=kb)
 
 
-@Client.on_callback_query(_king_or_admin_cb & filters.regex(r"^schedcancel_(\d+)$"))
+@Client.on_callback_query(_king_only_cb & filters.regex(r"^schedcancel_(\d+)$"))
 async def cb_schedule_cancel(client: Client, cb: CallbackQuery):
     entry_id = int(cb.matches[0].group(1))
     cancelled = await cancel_scheduled_entry(entry_id)
@@ -725,7 +676,7 @@ async def on_text(client: Client, message: Message):
         _clr(uid)
         await message.reply(
             "בחר פעולה:",
-            reply_markup=_main_kb(await _is_king_or_admin(uid), uid == config.OWNER_ID),
+            reply_markup=_main_kb(_is_king(uid)),
         )
         return
 
@@ -741,7 +692,7 @@ async def on_text(client: Client, message: Message):
         _clr(uid)
         status = await message.reply(f"⏳ מאמת כניסה עבור רכב {text}...")
         try:
-            response = await run_bot_for(text, await _session_path_for(uid))
+            response = await run_bot_for(text, None)
             success = "הזמנתך נקלטה" in response
             await log_run(text, None, response, triggered_by=uid if success else None)
             if success:
@@ -814,9 +765,6 @@ async def on_text(client: Client, message: Message):
         new_uid = int(text)
         if new_uid == config.OWNER_ID:
             await message.reply("❌ הבעלים כבר מורשה.", reply_markup=_cancel_users_kb())
-            return
-        if await is_admin(new_uid):
-            await message.reply("❌ המשתמש כבר מנהל — הרשאותיו כבר מלאות.", reply_markup=_cancel_users_kb())
             return
         _set(uid, WAITING_ADDUSER_NOTE, new_uid=new_uid)
         await message.reply(
@@ -937,50 +885,16 @@ async def on_text(client: Client, message: Message):
     elif state in (WAITING_ADDUSER_EXP, WAITING_ADDUSER_DAYS):
         await message.reply("בבקשה לחץ על אחד הכפתורים.")
 
-    elif state == WAITING_ADDADMIN_ID:
-        if not text.lstrip("-").isdigit():
-            await message.reply("❌ ID לא תקין. יש להקליד מספר בלבד.", reply_markup=_cancel_admins_kb())
-            return
-        new_admin_uid = int(text)
-        if new_admin_uid == config.OWNER_ID:
-            await message.reply("❌ המלך כבר בעל כל ההרשאות.", reply_markup=_cancel_admins_kb())
-            return
-        if await is_admin(new_admin_uid):
-            await message.reply("❌ המשתמש כבר מנהל.", reply_markup=_cancel_admins_kb())
-            return
-        _set(uid, WAITING_ADDADMIN_NOTE, new_admin_uid=new_admin_uid)
-        await message.reply(
-            f"👑 ID `{new_admin_uid}` התקבל.\n\nמה **השם** של המנהל? (או לחץ דלג)",
-            reply_markup=_admin_skip_note_kb(),
-        )
-
-    elif state == WAITING_ADDADMIN_NOTE:
-        new_admin_uid = _dat(uid).get("new_admin_uid")
-        if not new_admin_uid:
-            await message.reply("שגיאה – התחל מחדש.", reply_markup=_cancel_admins_kb())
-            return
-        _clr(uid)
-        await add_admin(new_admin_uid, text)
-        downgraded = await remove_allowed_user(new_admin_uid)
-        kb, admins = await _admins_mgmt_kb()
-        msg = f"✅ מנהל `{new_admin_uid}` ({text}) נוסף בהצלחה."
-        if downgraded:
-            msg += "\n(הוסר כמשתמש מאושר רגיל — עכשיו הרשאותיו מלאות כמנהל)"
-        await message.reply(
-            f"{msg}\n\n👑 **מנהלים:**" if admins else msg,
-            reply_markup=kb,
-        )
-
     else:
         await message.reply(
             "🏠 **פלמה – ניהול אורחים בשער**\n\nבחר פעולה:",
-            reply_markup=_main_kb(await _is_king_or_admin(uid), uid == config.OWNER_ID),
+            reply_markup=_main_kb(_is_king(uid)),
         )
 
 
-# ── ניהול משתמשים – כפתורים (מלך + מנהלים) ─────────────────────
+# ── ניהול משתמשים – כפתורים (מלך בלבד) ─────────────────────
 
-@Client.on_callback_query(_king_or_admin_cb & filters.regex(r"^users_mgmt$"))
+@Client.on_callback_query(_king_only_cb & filters.regex(r"^users_mgmt$"))
 async def cb_users_mgmt(client: Client, cb: CallbackQuery):
     _clr(cb.from_user.id)
     await cb.answer()
@@ -989,7 +903,7 @@ async def cb_users_mgmt(client: Client, cb: CallbackQuery):
     await cb.message.edit_text(text, reply_markup=kb)
 
 
-@Client.on_callback_query(_king_or_admin_cb & filters.regex(r"^users_add$"))
+@Client.on_callback_query(_king_only_cb & filters.regex(r"^users_add$"))
 async def cb_users_add(client: Client, cb: CallbackQuery):
     _set(cb.from_user.id, WAITING_ADDUSER_ID)
     await cb.answer()
@@ -999,7 +913,7 @@ async def cb_users_add(client: Client, cb: CallbackQuery):
     )
 
 
-@Client.on_callback_query(_king_or_admin_cb & filters.regex(r"^users_add_skip$"))
+@Client.on_callback_query(_king_only_cb & filters.regex(r"^users_add_skip$"))
 async def cb_users_add_skip(client: Client, cb: CallbackQuery):
     data = _dat(cb.from_user.id)
     new_uid = data.get("new_uid")
@@ -1011,7 +925,7 @@ async def cb_users_add_skip(client: Client, cb: CallbackQuery):
     await cb.message.edit_text("⏱ **תקופת גישה** — בחר:", reply_markup=_expiry_kb())
 
 
-@Client.on_callback_query(_king_or_admin_cb & filters.regex(r"^adduser_exp_(none|day|week|month|3mo)$"))
+@Client.on_callback_query(_king_only_cb & filters.regex(r"^adduser_exp_(none|day|week|month|3mo)$"))
 async def cb_adduser_exp(client: Client, cb: CallbackQuery):
     choice = cb.matches[0].group(1)
     expires_at = {
@@ -1028,7 +942,7 @@ async def cb_adduser_exp(client: Client, cb: CallbackQuery):
     await cb.message.edit_text("📅 **ימי גישה** — בחר:", reply_markup=_days_kb())
 
 
-@Client.on_callback_query(_king_or_admin_cb & filters.regex(r"^adduser_days_(all|sun_thu)$"))
+@Client.on_callback_query(_king_only_cb & filters.regex(r"^adduser_days_(all|sun_thu)$"))
 async def cb_adduser_days(client: Client, cb: CallbackQuery):
     choice = cb.matches[0].group(1)
     allowed_days = None if choice == "all" else DAYS_SUN_THU
@@ -1043,7 +957,7 @@ async def cb_adduser_days(client: Client, cb: CallbackQuery):
     )
 
 
-@Client.on_callback_query(_king_or_admin_cb & filters.regex(r"^adduser_car_any$"))
+@Client.on_callback_query(_king_only_cb & filters.regex(r"^adduser_car_any$"))
 async def cb_adduser_car_any(client: Client, cb: CallbackQuery):
     data = _dat(cb.from_user.id)
     _set(cb.from_user.id, WAITING_ADDUSER_DAYS,
@@ -1057,7 +971,7 @@ async def cb_adduser_car_any(client: Client, cb: CallbackQuery):
     )
 
 
-@Client.on_callback_query(_king_or_admin_cb & filters.regex(r"^adduser_car_fixed$"))
+@Client.on_callback_query(_king_only_cb & filters.regex(r"^adduser_car_fixed$"))
 async def cb_adduser_car_fixed(client: Client, cb: CallbackQuery):
     data = _dat(cb.from_user.id)
     _set(cb.from_user.id, WAITING_ADDUSER_CAR_NUMBER,
@@ -1070,7 +984,7 @@ async def cb_adduser_car_fixed(client: Client, cb: CallbackQuery):
     )
 
 
-@Client.on_callback_query(_king_or_admin_cb & filters.regex(r"^adduser_contacts_(full|view|none)$"))
+@Client.on_callback_query(_king_only_cb & filters.regex(r"^adduser_contacts_(full|view|none)$"))
 async def cb_adduser_contacts(client: Client, cb: CallbackQuery):
     choice = cb.matches[0].group(1)
     can_view = choice in ("full", "view")
@@ -1088,7 +1002,7 @@ async def cb_adduser_contacts(client: Client, cb: CallbackQuery):
     )
 
 
-@Client.on_callback_query(_king_or_admin_cb & filters.regex(r"^adduser_limit_(none|\d+)$"))
+@Client.on_callback_query(_king_only_cb & filters.regex(r"^adduser_limit_(none|\d+)$"))
 async def cb_adduser_limit(client: Client, cb: CallbackQuery):
     raw = cb.matches[0].group(1)
     daily_limit = None if raw == "none" else int(raw)
@@ -1113,7 +1027,36 @@ async def cb_adduser_limit(client: Client, cb: CallbackQuery):
     await cb.message.edit_text(text_head + text_body, reply_markup=kb)
 
 
-@Client.on_callback_query(_king_or_admin_cb & filters.regex(r"^userinfo_(-?\d+)$"))
+@Client.on_callback_query(_king_only_cb & filters.regex(r"^adduser_unlimited$"))
+async def cb_adduser_unlimited(client: Client, cb: CallbackQuery):
+    data = _dat(cb.from_user.id)
+    new_uid = data.get("new_uid")
+    if not new_uid:
+        await cb.answer("שגיאה – התחל מחדש", show_alert=True)
+        return
+    _clr(cb.from_user.id)
+    note = data.get("note", "")
+    await add_allowed_user(new_uid, note)
+    await cb.answer()
+    kb, users = await _users_mgmt_kb()
+    label = note if note else f"ID {new_uid}"
+    text_body = "👥 **ניהול משתמשים מאושרים:**\nלחץ על שם לפרטים  |  🗑 להסרה"
+    await cb.message.edit_text(f"✅ **{label}** (`{new_uid}`) נוסף ללא הגבלות.\n\n{text_body}", reply_markup=kb)
+
+
+@Client.on_callback_query(_king_only_cb & filters.regex(r"^do_edit_unlimited_(-?\d+)$"))
+async def cb_do_edit_unlimited(client: Client, cb: CallbackQuery):
+    edit_uid = int(cb.matches[0].group(1))
+    u = await get_user(edit_uid)
+    if not u:
+        await cb.answer("משתמש לא נמצא", show_alert=True)
+        return
+    await add_allowed_user(edit_uid, u.get("note", ""))
+    await cb.answer("♾️ כל ההגבלות הוסרו")
+    await _refresh_userinfo(cb, edit_uid)
+
+
+@Client.on_callback_query(_king_only_cb & filters.regex(r"^userinfo_(-?\d+)$"))
 async def cb_userinfo(client: Client, cb: CallbackQuery):
     _clr(cb.from_user.id)
     edit_uid = int(cb.matches[0].group(1))
@@ -1125,42 +1068,42 @@ async def cb_userinfo(client: Client, cb: CallbackQuery):
     await cb.message.edit_text(_user_info_text(u), reply_markup=_user_edit_kb(edit_uid))
 
 
-@Client.on_callback_query(_king_or_admin_cb & filters.regex(r"^edit_exp_(-?\d+)$"))
+@Client.on_callback_query(_king_only_cb & filters.regex(r"^edit_exp_(-?\d+)$"))
 async def cb_edit_exp(client: Client, cb: CallbackQuery):
     edit_uid = int(cb.matches[0].group(1))
     await cb.answer()
     await cb.message.edit_text("⏱ **תקופת גישה** — בחר:", reply_markup=_edit_exp_kb(edit_uid))
 
 
-@Client.on_callback_query(_king_or_admin_cb & filters.regex(r"^edit_days_(-?\d+)$"))
+@Client.on_callback_query(_king_only_cb & filters.regex(r"^edit_days_(-?\d+)$"))
 async def cb_edit_days_menu(client: Client, cb: CallbackQuery):
     edit_uid = int(cb.matches[0].group(1))
     await cb.answer()
     await cb.message.edit_text("📅 **ימי גישה** — בחר:", reply_markup=_edit_days_kb(edit_uid))
 
 
-@Client.on_callback_query(_king_or_admin_cb & filters.regex(r"^edit_car_(-?\d+)$"))
+@Client.on_callback_query(_king_only_cb & filters.regex(r"^edit_car_(-?\d+)$"))
 async def cb_edit_car_menu(client: Client, cb: CallbackQuery):
     edit_uid = int(cb.matches[0].group(1))
     await cb.answer()
     await cb.message.edit_text("🚗 **הרשאת מספר רכב** — בחר:", reply_markup=_edit_car_kb(edit_uid))
 
 
-@Client.on_callback_query(_king_or_admin_cb & filters.regex(r"^edit_contacts_(-?\d+)$"))
+@Client.on_callback_query(_king_only_cb & filters.regex(r"^edit_contacts_(-?\d+)$"))
 async def cb_edit_contacts_menu(client: Client, cb: CallbackQuery):
     edit_uid = int(cb.matches[0].group(1))
     await cb.answer()
     await cb.message.edit_text("📋 **הרשאות אנשי קשר** — בחר:", reply_markup=_edit_contacts_kb(edit_uid))
 
 
-@Client.on_callback_query(_king_or_admin_cb & filters.regex(r"^edit_limit_(-?\d+)$"))
+@Client.on_callback_query(_king_only_cb & filters.regex(r"^edit_limit_(-?\d+)$"))
 async def cb_edit_limit_menu(client: Client, cb: CallbackQuery):
     edit_uid = int(cb.matches[0].group(1))
     await cb.answer()
     await cb.message.edit_text("🔢 **מגבלת כניסות יומית** — בחר:", reply_markup=_edit_limit_kb(edit_uid))
 
 
-@Client.on_callback_query(_king_or_admin_cb & filters.regex(r"^do_edit_exp_(-?\d+)_(none|day|week|month|3mo)$"))
+@Client.on_callback_query(_king_only_cb & filters.regex(r"^do_edit_exp_(-?\d+)_(none|day|week|month|3mo)$"))
 async def cb_do_edit_exp(client: Client, cb: CallbackQuery):
     edit_uid = int(cb.matches[0].group(1))
     choice = cb.matches[0].group(2)
@@ -1188,7 +1131,7 @@ async def cb_do_edit_exp(client: Client, cb: CallbackQuery):
     await _refresh_userinfo(cb, edit_uid)
 
 
-@Client.on_callback_query(_king_or_admin_cb & filters.regex(r"^do_edit_days_(-?\d+)_(all|sun_thu)$"))
+@Client.on_callback_query(_king_only_cb & filters.regex(r"^do_edit_days_(-?\d+)_(all|sun_thu)$"))
 async def cb_do_edit_days(client: Client, cb: CallbackQuery):
     edit_uid = int(cb.matches[0].group(1))
     allowed_days = None if cb.matches[0].group(2) == "all" else DAYS_SUN_THU
@@ -1209,7 +1152,7 @@ async def cb_do_edit_days(client: Client, cb: CallbackQuery):
     await _refresh_userinfo(cb, edit_uid)
 
 
-@Client.on_callback_query(_king_or_admin_cb & filters.regex(r"^do_edit_car_(-?\d+)_any$"))
+@Client.on_callback_query(_king_only_cb & filters.regex(r"^do_edit_car_(-?\d+)_any$"))
 async def cb_do_edit_car_any(client: Client, cb: CallbackQuery):
     edit_uid = int(cb.matches[0].group(1))
     u = await get_user(edit_uid)
@@ -1229,7 +1172,7 @@ async def cb_do_edit_car_any(client: Client, cb: CallbackQuery):
     await _refresh_userinfo(cb, edit_uid)
 
 
-@Client.on_callback_query(_king_or_admin_cb & filters.regex(r"^do_edit_car_(-?\d+)_fixed$"))
+@Client.on_callback_query(_king_only_cb & filters.regex(r"^do_edit_car_(-?\d+)_fixed$"))
 async def cb_do_edit_car_fixed(client: Client, cb: CallbackQuery):
     edit_uid = int(cb.matches[0].group(1))
     _set(cb.from_user.id, EDITING_CAR_NUMBER, edit_uid=edit_uid)
@@ -1242,7 +1185,7 @@ async def cb_do_edit_car_fixed(client: Client, cb: CallbackQuery):
     )
 
 
-@Client.on_callback_query(_king_or_admin_cb & filters.regex(r"^do_edit_contacts_(-?\d+)_(full|view|none)$"))
+@Client.on_callback_query(_king_only_cb & filters.regex(r"^do_edit_contacts_(-?\d+)_(full|view|none)$"))
 async def cb_do_edit_contacts(client: Client, cb: CallbackQuery):
     edit_uid = int(cb.matches[0].group(1))
     choice   = cb.matches[0].group(2)
@@ -1265,7 +1208,7 @@ async def cb_do_edit_contacts(client: Client, cb: CallbackQuery):
     await _refresh_userinfo(cb, edit_uid)
 
 
-@Client.on_callback_query(_king_or_admin_cb & filters.regex(r"^do_edit_limit_(-?\d+)_(none|\d+)$"))
+@Client.on_callback_query(_king_only_cb & filters.regex(r"^do_edit_limit_(-?\d+)_(none|\d+)$"))
 async def cb_do_edit_limit(client: Client, cb: CallbackQuery):
     edit_uid    = int(cb.matches[0].group(1))
     raw         = cb.matches[0].group(2)
@@ -1287,7 +1230,7 @@ async def cb_do_edit_limit(client: Client, cb: CallbackQuery):
     await _refresh_userinfo(cb, edit_uid)
 
 
-@Client.on_callback_query(_king_or_admin_cb & filters.regex(r"^resetlimit_(-?\d+)$"))
+@Client.on_callback_query(_king_only_cb & filters.regex(r"^resetlimit_(-?\d+)$"))
 async def cb_resetlimit(client: Client, cb: CallbackQuery):
     uid_to_reset = int(cb.matches[0].group(1))
     await reset_user_daily_count(uid_to_reset)
@@ -1297,7 +1240,7 @@ async def cb_resetlimit(client: Client, cb: CallbackQuery):
     await cb.message.edit_text(text, reply_markup=kb)
 
 
-@Client.on_callback_query(_king_or_admin_cb & filters.regex(r"^delusr_(-?\d+)$"))
+@Client.on_callback_query(_king_only_cb & filters.regex(r"^delusr_(-?\d+)$"))
 async def cb_delusr(client: Client, cb: CallbackQuery):
     uid_to_remove = int(cb.matches[0].group(1))
     await remove_allowed_user(uid_to_remove)
@@ -1307,9 +1250,9 @@ async def cb_delusr(client: Client, cb: CallbackQuery):
     await cb.message.edit_text(text, reply_markup=kb)
 
 
-# ── ניהול משתמשים – פקודות טקסט (מלך + מנהלים) ────────────────
+# ── ניהול משתמשים – פקודות טקסט (מלך בלבד) ────────────────
 
-@Client.on_message(filters.command("adduser") & _king_or_admin_msg)
+@Client.on_message(filters.command("adduser") & _king_only_msg)
 async def cmd_adduser(client: Client, message: Message):
     parts = message.text.split(maxsplit=2)
     if len(parts) < 2 or not parts[1].lstrip("-").isdigit():
@@ -1320,15 +1263,12 @@ async def cmd_adduser(client: Client, message: Message):
     if user_id == config.OWNER_ID:
         await message.reply("❌ הבעלים כבר מורשה.")
         return
-    if await is_admin(user_id):
-        await message.reply("❌ המשתמש כבר מנהל — הרשאותיו כבר מלאות.")
-        return
     await add_allowed_user(user_id, note)
     label = f" ({note})" if note else ""
     await message.reply(f"✅ משתמש `{user_id}`{label} נוסף בהצלחה.")
 
 
-@Client.on_message(filters.command("removeuser") & _king_or_admin_msg)
+@Client.on_message(filters.command("removeuser") & _king_only_msg)
 async def cmd_removeuser(client: Client, message: Message):
     parts = message.text.split()
     if len(parts) < 2 or not parts[1].lstrip("-").isdigit():
@@ -1342,7 +1282,7 @@ async def cmd_removeuser(client: Client, message: Message):
         await message.reply(f"❌ משתמש `{user_id}` לא נמצא ברשימה.")
 
 
-@Client.on_message(filters.command("users") & _king_or_admin_msg)
+@Client.on_message(filters.command("users") & _king_only_msg)
 async def cmd_users(client: Client, message: Message):
     users = await list_allowed_users()
     if not users:
@@ -1355,121 +1295,6 @@ async def cmd_users(client: Client, message: Message):
         days     = _fmt_days(u.get("allowed_days"))
         fixed    = f"  |  🚗 {u['fixed_car_number']}" if u.get("fixed_car_number") else ""
         lines.append(f"• `{u['user_id']}`{label}  |  {expiry}  |  {days}{fixed}")
-    await message.reply("\n".join(lines))
-
-
-# ── ניהול מנהלים – כפתורים (מלך בלבד) ────────────────────────
-
-@Client.on_callback_query(_king_only_cb & filters.regex(r"^admins_mgmt$"))
-async def cb_admins_mgmt(client: Client, cb: CallbackQuery):
-    _clr(cb.from_user.id)
-    await cb.answer()
-    kb, admins = await _admins_mgmt_kb()
-    text = "👑 **מנהלים:**\nלחץ 🗑 להסרת הרשאת מנהל" if admins else "👑 אין מנהלים נוספים עדיין."
-    await cb.message.edit_text(text, reply_markup=kb)
-
-
-@Client.on_callback_query(_king_only_cb & filters.regex(r"^admins_add$"))
-async def cb_admins_add(client: Client, cb: CallbackQuery):
-    _set(cb.from_user.id, WAITING_ADDADMIN_ID)
-    await cb.answer()
-    await cb.message.edit_text(
-        "➕ **הוספת מנהל**\n\nשלח את ה-**Telegram ID** של המנהל:",
-        reply_markup=_cancel_admins_kb(),
-    )
-
-
-@Client.on_callback_query(_king_only_cb & filters.regex(r"^admins_add_skip$"))
-async def cb_admins_add_skip(client: Client, cb: CallbackQuery):
-    data = _dat(cb.from_user.id)
-    new_admin_uid = data.get("new_admin_uid")
-    if not new_admin_uid:
-        await cb.answer("שגיאה – התחל מחדש", show_alert=True)
-        return
-    _clr(cb.from_user.id)
-    await add_admin(new_admin_uid, "")
-    downgraded = await remove_allowed_user(new_admin_uid)
-    await cb.answer()
-    kb, admins = await _admins_mgmt_kb()
-    msg = f"✅ מנהל `{new_admin_uid}` נוסף בהצלחה."
-    if downgraded:
-        msg += "\n(הוסר כמשתמש מאושר רגיל — עכשיו הרשאותיו מלאות כמנהל)"
-    await cb.message.edit_text(msg, reply_markup=kb)
-
-
-@Client.on_callback_query(_king_only_cb & filters.regex(r"^admininfo_(-?\d+)$"))
-async def cb_admininfo(client: Client, cb: CallbackQuery):
-    admin_uid = int(cb.matches[0].group(1))
-    a = await get_admin(admin_uid)
-    label = a.get("note") if a and a.get("note") else f"ID {admin_uid}"
-    await cb.answer(f"👑 {label}\nID: {admin_uid}", show_alert=True)
-
-
-def _delete_admin_session(admin_uid: int) -> None:
-    (SESSIONS_DIR / f"{admin_uid}.session").unlink(missing_ok=True)
-
-
-@Client.on_callback_query(_king_only_cb & filters.regex(r"^deladmin_(-?\d+)$"))
-async def cb_deladmin(client: Client, cb: CallbackQuery):
-    admin_uid = int(cb.matches[0].group(1))
-    await remove_admin(admin_uid)
-    _delete_admin_session(admin_uid)
-    await cb.answer("✅ הוסר")
-    kb, admins = await _admins_mgmt_kb()
-    text = "👑 **מנהלים:**\nלחץ 🗑 להסרת הרשאת מנהל" if admins else "👑 אין מנהלים נוספים עדיין."
-    await cb.message.edit_text(text, reply_markup=kb)
-
-
-# ── ניהול מנהלים – פקודות טקסט (מלך בלבד) ────────────────────
-
-@Client.on_message(filters.command("addadmin") & _king_only_msg)
-async def cmd_addadmin(client: Client, message: Message):
-    parts = message.text.split(maxsplit=2)
-    if len(parts) < 2 or not parts[1].lstrip("-").isdigit():
-        await message.reply("שימוש: `/addadmin <user_id> [שם]`\n\nדוגמה: `/addadmin 123456789 דני`")
-        return
-    user_id = int(parts[1])
-    note = parts[2] if len(parts) > 2 else ""
-    if user_id == config.OWNER_ID:
-        await message.reply("❌ המלך כבר בעל כל ההרשאות.")
-        return
-    if await is_admin(user_id):
-        await message.reply("❌ המשתמש כבר מנהל.")
-        return
-    await add_admin(user_id, note)
-    downgraded = await remove_allowed_user(user_id)
-    label = f" ({note})" if note else ""
-    msg = f"✅ מנהל `{user_id}`{label} נוסף בהצלחה."
-    if downgraded:
-        msg += "\n(הוסר כמשתמש מאושר רגיל — עכשיו הרשאותיו מלאות כמנהל)"
-    await message.reply(msg)
-
-
-@Client.on_message(filters.command("removeadmin") & _king_only_msg)
-async def cmd_removeadmin(client: Client, message: Message):
-    parts = message.text.split()
-    if len(parts) < 2 or not parts[1].lstrip("-").isdigit():
-        await message.reply("שימוש: `/removeadmin <user_id>`")
-        return
-    admin_uid = int(parts[1])
-    removed = await remove_admin(admin_uid)
-    _delete_admin_session(admin_uid)
-    if removed:
-        await message.reply(f"✅ מנהל `{admin_uid}` הוסר.")
-    else:
-        await message.reply(f"❌ מנהל `{admin_uid}` לא נמצא ברשימה.")
-
-
-@Client.on_message(filters.command("admins") & _king_only_msg)
-async def cmd_admins(client: Client, message: Message):
-    admins = await list_admins()
-    if not admins:
-        await message.reply("👑 אין מנהלים נוספים כרגע.")
-        return
-    lines = ["👑 **מנהלים:**\n"]
-    for a in admins:
-        label = f" — {a['note']}" if a.get("note") else ""
-        lines.append(f"• `{a['user_id']}`{label}")
     await message.reply("\n".join(lines))
 
 
@@ -1488,7 +1313,7 @@ async def cb_history(client: Client, cb: CallbackQuery):
 
 
 # ── עריכת שם משתמש ────────────────────────────────────────────
-@Client.on_callback_query(_king_or_admin_cb & filters.regex(r"^edit_note_(-?\d+)$"))
+@Client.on_callback_query(_king_only_cb & filters.regex(r"^edit_note_(-?\d+)$"))
 async def cb_edit_note(client: Client, cb: CallbackQuery):
     edit_uid = int(cb.matches[0].group(1))
     _set(cb.from_user.id, EDITING_USER_NOTE, edit_uid=edit_uid)
@@ -1506,7 +1331,7 @@ async def cb_edit_note(client: Client, cb: CallbackQuery):
 async def cb_editc(client: Client, cb: CallbackQuery):
     cid = int(cb.matches[0].group(1))
     uid = cb.from_user.id
-    if not await _is_king_or_admin(uid):
+    if not _is_king(uid):
         user = await get_user(uid)
         if user and not user.get("can_add_contact", 1):
             await cb.answer("🚫 אין לך הרשאה לערוך אנשי קשר", show_alert=True)
@@ -1526,7 +1351,7 @@ async def cb_editc(client: Client, cb: CallbackQuery):
 async def cb_editc_name(client: Client, cb: CallbackQuery):
     cid = int(cb.matches[0].group(1))
     uid = cb.from_user.id
-    if not await _is_king_or_admin(uid):
+    if not _is_king(uid):
         user = await get_user(uid)
         if user and not user.get("can_add_contact", 1):
             await cb.answer("🚫 אין לך הרשאה לערוך אנשי קשר", show_alert=True)
@@ -1545,7 +1370,7 @@ async def cb_editc_name(client: Client, cb: CallbackQuery):
 async def cb_editc_car(client: Client, cb: CallbackQuery):
     cid = int(cb.matches[0].group(1))
     uid = cb.from_user.id
-    if not await _is_king_or_admin(uid):
+    if not _is_king(uid):
         user = await get_user(uid)
         if user and not user.get("can_add_contact", 1):
             await cb.answer("🚫 אין לך הרשאה לערוך אנשי קשר", show_alert=True)
@@ -1576,14 +1401,14 @@ def _stats_text(s: dict) -> str:
     return "\n".join(lines)
 
 
-@Client.on_callback_query(_king_or_admin_cb & filters.regex(r"^stats$"))
+@Client.on_callback_query(_king_only_cb & filters.regex(r"^stats$"))
 async def cb_stats(client: Client, cb: CallbackQuery):
     await cb.answer()
     s = await get_stats()
     await cb.message.edit_text(_stats_text(s), reply_markup=_back_kb())
 
 
-@Client.on_message(filters.command("stats") & _king_or_admin_msg)
+@Client.on_message(filters.command("stats") & _king_only_msg)
 async def cmd_stats(client: Client, message: Message):
     s = await get_stats()
     await message.reply(_stats_text(s))
