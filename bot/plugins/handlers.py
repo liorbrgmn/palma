@@ -1693,8 +1693,7 @@ def _account_text_kb(space_id: int) -> tuple[str, InlineKeyboardMarkup]:
             "כדי שהכניסות יירשמו על שמך, הבוט צריך לשלוח ל-@"
             f"{config.KIBBUTZ_BOT_USERNAME.lstrip('@')} מהחשבון שלך. "
             "תתבקש למספר הטלפון ולקוד שטלגרם ישלח לך.\n\n"
-            "🔒 שים לב: חיבור כזה נותן לשרת של הבוט גישה לחשבון הטלגרם שלך. "
-            "אפשר לנתק אותו בכל רגע מכאן, או מטלגרם: הגדרות ← מכשירים."
+            "אפשר לנתק בכל רגע מכאן, או מטלגרם: הגדרות ← מכשירים."
         )
         rows = [[InlineKeyboardButton("🔌  חבר חשבון", callback_data="account_login")]]
     rows.append([InlineKeyboardButton("⬅️  תפריט ראשי", callback_data="menu")])
