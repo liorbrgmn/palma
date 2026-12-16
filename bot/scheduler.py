@@ -8,7 +8,7 @@ import config
 from web.database import (
     get_due_scheduled_entries, claim_scheduled_entry, finish_scheduled_entry, log_run,
 )
-from web.bot_runner import run_bot_for
+from web.bot_runner import run_bot_for_space
 from bot.plugins.handlers import _notify_owner
 
 log = logging.getLogger(__name__)
@@ -20,15 +20,16 @@ async def _run_due_entry(client: Client, entry: dict) -> None:
     entry_id = entry["id"]
     car_number = entry["car_number"]
     created_by = entry["created_by"]
+    space_id = entry["space_id"]
     if not await claim_scheduled_entry(entry_id):
         return  # already claimed by a previous poll iteration
     try:
-        response = await run_bot_for(car_number, None)
+        response = await run_bot_for_space(car_number, space_id)
         success = "הזמנתך נקלטה" in response
         await finish_scheduled_entry(entry_id, "done" if success else "failed", response)
-        await log_run(car_number, entry.get("name"), response, triggered_by=created_by if success else None)
+        await log_run(space_id, car_number, entry.get("name"), response, triggered_by=created_by if success else None)
         if success:
-            await _notify_owner(client, created_by, car_number, entry.get("name"))
+            await _notify_owner(client, space_id, created_by, car_number, entry.get("name"))
         icon = "✅" if success else "⚠️"
         try:
             await client.send_message(

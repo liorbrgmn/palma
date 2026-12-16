@@ -16,6 +16,7 @@ from web.database import (
     delete_saved_number, log_run, count_today,
 )
 from web.bot_runner import run_bot
+import config
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -37,7 +38,7 @@ async def index():
 
 @app.get("/api/numbers")
 async def list_numbers():
-    return await get_saved_numbers()
+    return await get_saved_numbers(config.OWNER_ID)
 
 
 class SaveNumberRequest(BaseModel):
@@ -47,13 +48,13 @@ class SaveNumberRequest(BaseModel):
 
 @app.post("/api/numbers", status_code=201)
 async def save_number(body: SaveNumberRequest):
-    new_id = await add_saved_number(body.name, body.car_number.strip())
+    new_id = await add_saved_number(config.OWNER_ID, body.name, body.car_number.strip())
     return {"id": new_id, "name": body.name, "car_number": body.car_number.strip()}
 
 
 @app.delete("/api/numbers/{number_id}")
 async def remove_number(number_id: int):
-    deleted = await delete_saved_number(number_id)
+    deleted = await delete_saved_number(config.OWNER_ID, number_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Not found")
     return {"ok": True}
@@ -77,13 +78,13 @@ async def run(body: RunRequest):
         raise HTTPException(status_code=502, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
-    await log_run(car_number, body.name, response)
+    await log_run(config.OWNER_ID, car_number, body.name, response)
     return {"response": response}
 
 
 @app.get("/api/stats/today")
 async def stats_today():
-    return {"count": await count_today()}
+    return {"count": await count_today(config.OWNER_ID)}
 
 
 if __name__ == "__main__":

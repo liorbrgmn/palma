@@ -93,11 +93,11 @@ async def run_bot(car_number: str) -> str:
     return await _run_bot_with_session(car_number, DEFAULT_SESSION_PATH)
 
 
-# Only errors that can occur before any message is sent to the kibbutz bot
-# belong here — anything raised after a real side effect must propagate as a
-# normal error instead of triggering a retry (which could double-submit the
-# car number / open the gate twice under a different identity).
-_FALLBACK_ERRORS = (
+class SpaceNotConnected(Exception):
+    pass
+
+
+_AUTH_ERRORS = (
     SessionNotAuthorized,
     errors.AuthKeyUnregisteredError,
     errors.UserDeactivatedBanError,
@@ -106,14 +106,30 @@ _FALLBACK_ERRORS = (
     errors.SessionExpiredError,
 )
 
+_NOT_CONNECTED_MSG = "חשבון פלמחים של המרחב לא מחובר. בעל המרחב צריך להתחבר דרך 🔑 חשבון פלמחים."
 
-async def run_bot_for(car_number: str, session_path: str | None) -> str:
-    """Session-aware entry point. Falls back to the default session if there's
-    no personal session or it's unusable, so the gate always opens."""
-    if session_path is None:
+
+def space_session_path(space_id: int) -> str:
+    """Telethon path (without .session) of a non-owner space's own account."""
+    return str(SESSIONS_DIR / str(space_id))
+
+
+def is_space_connected(space_id: int) -> bool:
+    if space_id == config.OWNER_ID:
+        return True
+    return Path(space_session_path(space_id) + ".session").exists()
+
+
+async def run_bot_for_space(car_number: str, space_id: int) -> str:
+    """Owner's space uses the default session. Any other space uses only its
+    owner's session — never the default one, so an entry is never registered
+    under the wrong person."""
+    if space_id == config.OWNER_ID:
         return await run_bot(car_number)
+    if not is_space_connected(space_id):
+        raise SpaceNotConnected(_NOT_CONNECTED_MSG)
     try:
-        return await _run_bot_with_session(car_number, session_path)
-    except _FALLBACK_ERRORS as e:
-        log.warning("[bot_runner] session %s unusable (%s) — falling back to default", session_path, e)
-        return await run_bot(car_number)
+        return await _run_bot_with_session(car_number, space_session_path(space_id))
+    except _AUTH_ERRORS as e:
+        log.warning("[bot_runner] space %s session unusable: %s", space_id, e)
+        raise SpaceNotConnected(_NOT_CONNECTED_MSG) from e
